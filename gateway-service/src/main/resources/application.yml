@@ -9,6 +9,10 @@ spring:
             locator:
               enabled: true
           routes:
+            - id: chat-bot-service
+              uri: lb://chat-bot-service
+              predicates:
+                - Path=/api/chat,/api/chat/**
             - id: beneficiary-service
               uri: lb://beneficiary-service
               predicates:
