@@ -1,0 +1,21 @@
+spring:
+  config:
+    import:
+      - optional:file:./.env[.properties]
+      - optional:file:./chat-bot-service/.env[.properties]
+      - optional:configserver:${CONFIG_SERVER_URL:http://localhost:8888}
+  application:
+    name: chat-bot-service
+server:
+  port: ${SERVER_PORT:8087}
+app:
+  query-base-url: ${QUERY_BASE_URL:http://localhost:8080}
+  mcp-url: ${MCP_URL:http://localhost:8087/mcp}
+  openai:
+    api-key: ${OPENAI_API_KEY:}
+    responses-url: ${OPENAI_RESPONSES_URL:https://api.openai.com/v1/responses}
+    model: ${OPENAI_MODEL:gpt-4o-mini}
+eureka:
+  client:
+    service-url:
+      defaultZone: ${EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE:http://localhost:8761/eureka}
