@@ -30,7 +30,7 @@ services:
     container_name: postgres-beneficiaries
     environment:
       POSTGRES_USER: root
-      POSTGRES_PASSWORD: root
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-root}
       POSTGRES_DB: beneficiaries_db
     ports: ["5436:5432"]
     volumes:
@@ -48,7 +48,7 @@ services:
     container_name: postgres-transfers
     environment:
       POSTGRES_USER: root
-      POSTGRES_PASSWORD: root
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-root}
       POSTGRES_DB: transfers_db
     ports: ["5437:5432"]
     volumes:
@@ -66,12 +66,125 @@ services:
     ports:
       - "8088:80"
     environment:
-      PGADMIN_DEFAULT_EMAIL: soso@gmail.com
-      PGADMIN_DEFAULT_PASSWORD: azer
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-soso@gmail.com}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:-azer}
     volumes:
       - es-accounts_pgadmin_data:/var/lib/pgadmin
     networks:
       - cqrs-net
+
+  # Optional application profile: plain `docker compose up -d` still starts
+  # only infrastructure so developers can run the services from IntelliJ.
+  config-service:
+    profiles: [apps]
+    image: ${IMAGE_PREFIX:-local/banking}/config-service:${IMAGE_TAG:-dev}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: config-service
+    ports: ["8888:8888"]
+    networks: [cqrs-net]
+    restart: unless-stopped
+
+  discovery-service:
+    profiles: [apps]
+    image: ${IMAGE_PREFIX:-local/banking}/discovery-service:${IMAGE_TAG:-dev}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: discovery-service
+    ports: ["8761:8761"]
+    networks: [cqrs-net]
+    restart: unless-stopped
+
+  gateway-service:
+    profiles: [apps]
+    image: ${IMAGE_PREFIX:-local/banking}/gateway-service:${IMAGE_TAG:-dev}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: gateway-service
+    ports: ["8080:8080"]
+    environment:
+      EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE: http://discovery-service:8761/eureka
+    depends_on: [discovery-service]
+    networks: [cqrs-net]
+    restart: unless-stopped
+
+  beneficiary-service:
+    profiles: [apps]
+    image: ${IMAGE_PREFIX:-local/banking}/beneficiary-service:${IMAGE_TAG:-dev}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: beneficiary-service
+    ports: ["8085:8085"]
+    environment:
+      CONFIG_SERVER_URL: http://config-service:8888
+      EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE: http://discovery-service:8761/eureka
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres-beneficiaries:5432/beneficiaries_db
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-root}
+      AXON_AXONSERVER_SERVERS: axonserver:8124
+    depends_on: [config-service, discovery-service, axonserver, postgres-beneficiaries]
+    networks: [cqrs-net]
+    restart: unless-stopped
+
+  transfer-service:
+    profiles: [apps]
+    image: ${IMAGE_PREFIX:-local/banking}/transfer-service:${IMAGE_TAG:-dev}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: transfer-service
+    ports: ["8086:8086"]
+    environment:
+      CONFIG_SERVER_URL: http://config-service:8888
+      EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE: http://discovery-service:8761/eureka
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres-transfers:5432/transfers_db
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-root}
+      AXON_AXONSERVER_SERVERS: axonserver:8124
+    depends_on: [config-service, discovery-service, axonserver, postgres-transfers]
+    networks: [cqrs-net]
+    restart: unless-stopped
+
+  chat-bot-service:
+    profiles: [apps]
+    image: ${IMAGE_PREFIX:-local/banking}/chat-bot-service:${IMAGE_TAG:-dev}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: chat-bot-service
+    ports: ["8087:8087"]
+    environment:
+      CONFIG_SERVER_URL: http://config-service:8888
+      EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE: http://discovery-service:8761/eureka
+      QUERY_BASE_URL: http://gateway-service:8080
+      MCP_URL: http://chat-bot-service:8087/mcp
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+    depends_on: [config-service, discovery-service, gateway-service]
+    networks: [cqrs-net]
+    restart: unless-stopped
+
+  frontend:
+    profiles: [apps]
+    image: ${IMAGE_PREFIX:-local/banking}/frontend:${IMAGE_TAG:-dev}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: frontend-runtime
+    ports: ["3000:80"]
+    depends_on: [gateway-service]
+    networks: [cqrs-net]
+    restart: unless-stopped
 
 volumes:
   axonserver-data-clean:
