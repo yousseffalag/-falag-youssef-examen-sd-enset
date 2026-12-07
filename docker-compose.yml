@@ -1,0 +1,87 @@
+services:
+  # Infrastructure
+  axonserver:
+    image: axoniq/axonserver:latest
+    container_name: axonserver
+    hostname: axonserver
+    ports:
+      - "8024:8024"
+      - "8124:8124"
+    environment:
+      - AXONIQ_AXONSERVER_STANDALONE=TRUE
+    volumes:
+      - axonserver-data-clean:/axonserver/data
+      - axonserver-events-clean:/axonserver/events
+      - axonserver-config-clean:/axonserver/config
+      - axonserver-log-clean:/axonserver/log
+    networks:
+      - cqrs-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8024/actuator/health >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+
+  # Databases
+
+  postgres-beneficiaries:
+    image: postgres:16
+    container_name: postgres-beneficiaries
+    environment:
+      POSTGRES_USER: root
+      POSTGRES_PASSWORD: root
+      POSTGRES_DB: beneficiaries_db
+    ports: ["5436:5432"]
+    volumes:
+      - postgres-beneficiaries-data:/var/lib/postgresql/data
+    networks: [cqrs-net]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U root -d beneficiaries_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  postgres-transfers:
+    image: postgres:16
+    container_name: postgres-transfers
+    environment:
+      POSTGRES_USER: root
+      POSTGRES_PASSWORD: root
+      POSTGRES_DB: transfers_db
+    ports: ["5437:5432"]
+    volumes:
+      - postgres-transfers-data:/var/lib/postgresql/data
+    networks: [cqrs-net]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U root -d transfers_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+  pgadmin4:
+    image: dpage/pgadmin4
+    restart: always
+    ports:
+      - "8088:80"
+    environment:
+      PGADMIN_DEFAULT_EMAIL: soso@gmail.com
+      PGADMIN_DEFAULT_PASSWORD: azer
+    volumes:
+      - es-accounts_pgadmin_data:/var/lib/pgadmin
+    networks:
+      - cqrs-net
+
+volumes:
+  axonserver-data-clean:
+  axonserver-events-clean:
+  axonserver-config-clean:
+  axonserver-log-clean:
+  postgres-beneficiaries-data:
+  postgres-transfers-data:
+  es-accounts_pgadmin_data:
+
+networks:
+  cqrs-net:
+    driver: bridge
