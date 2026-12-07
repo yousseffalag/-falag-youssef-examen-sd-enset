@@ -1,168 +1,204 @@
-# Application bancaire — CQRS et Event Sourcing
+# Application bancaire avec CQRS et Event Sourcing
 
-POC bancaire construit avec Spring Boot, Spring Cloud et Axon Framework. L’application permet de gérer des bénéficiaires et des virements, de consulter leurs données par des modèles de lecture, et de poser des questions à un assistant conversationnel.
+POC de gestion bancaire construit autour de microservices Spring Boot. Le projet couvre la conception de l’architecture, les services techniques, les fonctionnalités métier, l’assistant conversationnel et l’interface web. Cette organisation reprend les grandes parties du rapport de projet.
 
-## Architecture
+## Sommaire
+
+- [Conception du POC bancaire](#conception-du-poc-bancaire)
+- [Services techniques](#services-techniques)
+- [Bénéficiaires](#bénéficiaires)
+- [Virements](#virements)
+- [Assistant conversationnel](#assistant-conversationnel)
+- [Interface Web](#interface-web)
+- [Lancement en local](#lancement-en-local)
+- [CI/CD et déploiement](#cicd-et-déploiement)
+- [Conclusion et évolutions](#conclusion-et-évolutions)
+
+## Conception du POC bancaire
+
+L’application sépare la gestion des commandes de la consultation des données. Axon Server conserve les événements et permet de reconstruire l’état des agrégats. Les projections de la Query Side alimentent les bases PostgreSQL, indépendantes pour les bénéficiaires et les virements.
 
 ```mermaid
 flowchart LR
-    UI[Frontend React] -->|HTTP| GW[API Gateway]
+    Client[Client web] --> UI[Frontend React]
+    UI -->|HTTP| GW[API Gateway]
     GW --> BEN[beneficiary-service]
     GW --> TR[transfer-service]
     GW --> BOT[chat-bot-service]
-    BEN --> AX[Axon Server\nEvent Store]
-    TR --> AX
-    BEN --> DB1[(PostgreSQL\nbeneficiaries_db)]
-    TR --> DB2[(PostgreSQL\ntransfers_db)]
-    BOT -->|MCP lecture seule| GW
+    BEN -->|Commandes et événements| AX[Axon Server / Event Store]
+    TR -->|Commandes et événements| AX
+    BEN --> DB1[(PostgreSQL bénéficiaires)]
+    TR --> DB2[(PostgreSQL virements)]
+    BOT -->|Outils MCP de lecture| GW
     CFG[Config Server] -. configuration .-> BEN
     CFG -. configuration .-> TR
-    EUREKA[Eureka Server] -. découverte .-> GW
-    EUREKA -. découverte .-> BEN
-    EUREKA -. découverte .-> TR
-    EUREKA -. découverte .-> BOT
+    EUR[Eureka] -. découverte .-> GW
+    EUR -. découverte .-> BEN
+    EUR -. découverte .-> TR
+    EUR -. découverte .-> BOT
 ```
 
-Les commandes et les requêtes sont séparées. Une commande passe par `Controller → DTO/Command → CommandGateway → Aggregate → Event`. L’agrégat décide si la commande est autorisée, puis l’événement est conservé par Axon Server. Les gestionnaires de la partie Query projettent les événements vers PostgreSQL pour les consultations.
+Le chemin d’écriture suit la convention du projet :
 
-## Services
+```text
+Controller → DTO → Command Gateway → Command Bus → Aggregate
+           → Event → Event Store → Event Handler → Read Database
+```
 
-| Service | Rôle | Port local |
+L’agrégat valide les règles métier et décide quels événements appliquer. Les gestionnaires d’événements projettent ensuite ces événements dans le modèle de lecture. Les endpoints de consultation lisent ce modèle sans appeler les agrégats.
+
+![Architecture globale du POC](captures-d'ecrans/architecture-globale.png)
+
+![Diagramme de classes](captures-d'ecrans/diagramme-classes.png)
+
+## Services techniques
+
+| Service | Responsabilité | Port local |
 | --- | --- | ---: |
-| `config-service` | Configuration centralisée Spring Cloud Config | 8888 |
-| `discovery-service` | Registre Eureka | 8761 |
+| `config-service` | Centralisation de la configuration avec Spring Cloud Config | 8888 |
+| `discovery-service` | Enregistrement et découverte avec Eureka | 8761 |
 | `gateway-service` | Routage HTTP réactif vers les services métier et le chatbot | 8080 |
-| `beneficiary-service` | Création et consultation des bénéficiaires | 8085 |
-| `transfer-service` | Création, consultation et changement d’état des virements | 8086 |
-| `chat-bot-service` | Assistant OpenAI avec outils MCP en lecture seule | 8087 |
-| `frontend` | Interface React | 5173 (Vite), 3000 (Docker) |
+| Axon Server | Broker et Event Store | 8024, 8124 |
+| PostgreSQL bénéficiaires | Modèle de lecture des bénéficiaires | 5436 |
+| PostgreSQL virements | Modèle de lecture des virements | 5437 |
+| pgAdmin | Administration des bases PostgreSQL | 8088 |
 
-### Fonctionnalités métier
+![Registre des services Eureka](captures-d'ecrans/eureka.png)
 
-- **Bénéficiaires** : nom, prénom, RIB et type `PHYSICAL` ou `MORAL`. La création vérifie le RIB par une simulation de service externe.
-- **Virements** : bénéficiaire, RIB débité, montant, description, date et type `NORMAL` ou `INSTANT`. Le montant doit dépasser 100 DH ; le contrôle du solde est simulé.
-- **États** : un virement créé est `PENDING`. Depuis cet état, les transitions autorisées sont `EXECUTED`, `REJECTED` et `CANCELED`.
-- **Assistant** : consulte bénéficiaires et virements au moyen des outils MCP du chatbot. Les outils n’exposent pas de commande d’écriture.
+![Vue d’ensemble Axon Server](captures-d'ecrans/axon-overview.png)
 
-## API REST
+![Événements dans l’Event Store](captures-d'ecrans/event-store-search.png)
 
-Les appels du frontend passent par Gateway sur `http://localhost:8080`.
+![Base des bénéficiaires dans pgAdmin](captures-d'ecrans/pg-admin-beneficiaries-db.png)
 
-| Opération | Méthode et URL |
-| --- | --- |
-| Lister les bénéficiaires | `GET /api/beneficiaries/queries/all` |
-| Chercher un bénéficiaire par identifiant | `GET /api/beneficiaries/queries/{id}` |
-| Créer un bénéficiaire | `POST /api/beneficiaries/commands/create` |
-| Lister les virements | `GET /api/transfers/queries/all` |
-| Chercher un virement par identifiant | `GET /api/transfers/queries/{id}` |
-| Lister les virements d’un bénéficiaire | `GET /api/transfers/queries/beneficiary/{id}` |
-| Créer un virement | `POST /api/transfers/commands/create` |
-| Modifier l’état d’un virement | `PUT /api/transfers/commands/{id}/status` |
-| Interroger l’assistant | `POST /api/chat` |
+![Base des virements dans pgAdmin](captures-d'ecrans/pg-admin-transfers-db.png)
 
-Swagger est disponible sur `/swagger-ui.html` pour les services Spring qui l’exposent.
+## Bénéficiaires
 
-## Lancer en local avec IntelliJ
+Chaque bénéficiaire contient un identifiant, un nom, un prénom, un RIB et un type de personne (`PHYSICAL` ou `MORAL`). La création envoie une commande à l’agrégat, qui simule la validation du RIB avant d’émettre l’événement `BeneficiaryCreatedEvent`.
 
-Prérequis : Java 21, Maven, Node.js et Docker Compose.
+| Opération | Méthode | Endpoint |
+| --- | --- | --- |
+| Créer un bénéficiaire | `POST` | `/api/beneficiaries/commands/create` |
+| Lister les bénéficiaires | `GET` | `/api/beneficiaries/queries/all` |
+| Chercher par identifiant | `GET` | `/api/beneficiaries/queries/{id}` |
 
-1. Démarrer l’infrastructure :
+![Documentation Swagger des bénéficiaires](captures-d'ecrans/swagger-ui-beneficiary-service.png)
 
-   ```bash
-   docker compose up -d
-   ```
+![Création d’un bénéficiaire](captures-d'ecrans/test-beneficiary-create.png)
 
-   Ce lancement par défaut démarre Axon Server (`8024`, `8124`), PostgreSQL des bénéficiaires (`5436`), PostgreSQL des virements (`5437`) et pgAdmin (`8088`).
+![Consultation des bénéficiaires](captures-d'ecrans/test-beneficiary-getAll.png)
 
-2. Dans IntelliJ, lancer les applications dans cet ordre : `config-service`, `discovery-service`, `gateway-service`, `beneficiary-service`, `transfer-service`, puis `chat-bot-service`.
-3. Pour l’interface React :
+## Virements
 
-   ```bash
-   cd frontend
-   npm ci
-   npm run dev
-   ```
+Un virement contient le bénéficiaire, le RIB débité, le montant, la description, la date, le type (`NORMAL` ou `INSTANT`) et l’état. L’agrégat refuse les montants inférieurs ou égaux à 100 DH et simule la vérification du solde disponible.
 
-   Ouvrir `http://localhost:5173`. Le serveur Vite relaie `/api` vers Gateway.
+Tout virement commence à l’état `PENDING`. Les transitions permises sont :
 
-La clé OpenAI doit être fournie par variable d’environnement `OPENAI_API_KEY` ou dans une configuration locale ignorée par Git. Ne jamais ajouter de clé réelle au dépôt.
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING
+    PENDING --> EXECUTED
+    PENDING --> REJECTED
+    PENDING --> CANCELED
+```
 
-## Docker et Compose
+| Opération | Méthode | Endpoint |
+| --- | --- | --- |
+| Créer un virement | `POST` | `/api/transfers/commands/create` |
+| Lister les virements | `GET` | `/api/transfers/queries/all` |
+| Chercher par identifiant | `GET` | `/api/transfers/queries/{id}` |
+| Lister par bénéficiaire | `GET` | `/api/transfers/queries/beneficiary/{id}` |
+| Modifier l’état | `PUT` | `/api/transfers/commands/{id}/status` |
 
-Un seul [Dockerfile](Dockerfile) partagé construit tous les modules Spring en sélectionnant `MODULE`. Il construit aussi le frontend React. Aucun Dockerfile propre à chaque microservice n’est nécessaire.
+![Documentation Swagger des virements](captures-d'ecrans/swagger-ui-transfers-service.png)
 
-Le profil `apps` est facultatif. Pour construire et lancer toute l’application dans Docker :
+![Test des opérations de virement](captures-d'ecrans/test-transfers.png)
+
+## Assistant conversationnel
+
+`chat-bot-service` fournit un endpoint de conversation et un serveur MCP. Les outils `list_beneficiaries` et `list_transfers` sont en lecture seule et consultent les modèles de lecture via Gateway. L’assistant utilise l’API Responses d’OpenAI ; sa clé est fournie par variable d’environnement et n’est pas enregistrée dans Git.
+
+| Usage | Méthode | Endpoint |
+| --- | --- | --- |
+| Envoyer une question | `POST` | `/api/chat` |
+| Découvrir les outils MCP | `POST` | `/mcp` avec `tools/list` |
+
+![Exemple de réponse de l’assistant](captures-d'ecrans/chat-bot-reponse.png)
+
+## Interface Web
+
+Le frontend React regroupe trois sections accessibles depuis le header : bénéficiaires, virements et assistant. Il permet de créer et consulter des bénéficiaires, créer des virements, modifier l’état d’un virement en attente et interroger le chatbot. En mode développement, Vite relaie les appels `/api` vers Gateway.
+
+![Gestion des bénéficiaires dans le frontend](captures-d'ecrans/beneficiaires-frontend.png)
+
+![Gestion des virements dans le frontend](captures-d'ecrans/virement-frontend.png)
+
+## Lancement en local
+
+### Prérequis
+
+- Java 21 et Maven
+- Node.js et npm
+- Docker Desktop avec Docker Compose
+
+### Infrastructure et services IntelliJ
+
+Le lancement Compose par défaut ne démarre que l’infrastructure. Les microservices Spring restent exécutés localement depuis IntelliJ.
+
+```bash
+docker compose up -d
+```
+
+Lance ensuite les applications dans IntelliJ dans cet ordre :
+
+1. `config-service` — `http://localhost:8888`
+2. `discovery-service` — `http://localhost:8761`
+3. `gateway-service` — `http://localhost:8080`
+4. `beneficiary-service` — `http://localhost:8085`
+5. `transfer-service` — `http://localhost:8086`
+6. `chat-bot-service` — `http://localhost:8087`
+
+Pour lancer l’interface React :
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+Ouvre ensuite `http://localhost:5173`.
+
+La clé OpenAI doit être fournie dans l’environnement local sous le nom `OPENAI_API_KEY`. Pour Compose, tu peux créer un `.env` à la racine à partir de [.env.example](.env.example), puis remplacer les valeurs de démonstration. Les fichiers `.env` sont ignorés par Git.
+
+### Lancer aussi les applications dans Docker
+
+Un Dockerfile partagé construit les six services Spring et le frontend. Aucun Dockerfile séparé n’est utilisé par microservice. Ce profil reste optionnel pour préserver le lancement IntelliJ :
 
 ```bash
 docker compose --profile apps up --build -d
 ```
 
-Sans ce profil, seuls Axon, les bases et pgAdmin démarrent ; les applications restent lançables dans IntelliJ. Les paramètres de développement sont modifiables via un fichier local `.env`, à créer depuis [.env.example](.env.example). Ce fichier `.env` est ignoré par Git.
+Le frontend conteneurisé est alors accessible sur `http://localhost:3000`.
 
-## Pipeline CI/CD
+## CI/CD et déploiement
 
 Le workflow [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml) :
 
 1. compile et teste les modules Spring avec `mvn clean verify` ;
-2. installe les dépendances Node et construit le frontend avec `npm ci` et `npm run build` ;
-3. valide la configuration Docker Compose ;
+2. installe les dépendances Node avec `npm ci` et construit React ;
+3. valide le fichier Docker Compose ;
 4. sur un push vers `main` ou `master`, construit les images avec le Dockerfile partagé et les publie dans GitHub Container Registry ;
-5. déploie les images avec Docker Compose sur un hôte Linux si les secrets de déploiement sont configurés.
+5. déploie ces images sur un hôte Linux avec Docker Compose si les secrets de déploiement sont configurés.
 
-Pour activer le déploiement distant, l’hôte doit avoir Docker Engine et Compose, et l’utilisateur SSH doit pouvoir lancer Docker et écrire dans `~/banking-cqrs`. Ajouter dans **GitHub → Settings → Secrets and variables → Actions** :
+Pour activer le déploiement distant, l’hôte doit disposer de Docker Engine et du plugin Compose. L’utilisateur SSH doit pouvoir lancer Docker et écrire dans `~/banking-cqrs`. Ajouter dans **GitHub → Settings → Secrets and variables → Actions** :
 
 - `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS` ; `DEPLOY_PORT` est facultatif (22 par défaut) ;
-- `GHCR_USERNAME` et `GHCR_READ_TOKEN` avec permission `read:packages` ;
+- `GHCR_USERNAME` et `GHCR_READ_TOKEN` avec la permission `read:packages` ;
 - `POSTGRES_PASSWORD`, `PGADMIN_DEFAULT_EMAIL`, `PGADMIN_DEFAULT_PASSWORD` et `OPENAI_API_KEY`.
 
-Si ces secrets de déploiement ne sont pas configurés, les étapes CI et publication d’images s’exécutent, mais le déploiement distant est ignoré.
+Sans ces secrets, les vérifications et la publication des images continuent, mais le déploiement distant est ignoré. Les secrets ne sont pas stockés dans le dépôt.
 
-## Captures d’écran
+## Conclusion et évolutions
 
-Les captures existantes se trouvent dans [`captures-d'ecrans/`](captures-d'ecrans/). Pour en ajouter une, placer le fichier dans ce dossier puis ajouter une ligne d’image correspondante ci-dessous.
-
-<details>
-<summary>Architecture et diagrammes</summary>
-
-![Architecture globale](captures-d'ecrans/architecture-globale.png)
-
-![Diagramme de classes](captures-d'ecrans/diagramme-classes.png)
-</details>
-
-<details>
-<summary>Interface React et assistant</summary>
-
-![Interface bénéficiaires](captures-d'ecrans/beneficiaires-frontend.png)
-
-![Interface virements](captures-d'ecrans/virement-frontend.png)
-
-![Réponse du chatbot](captures-d'ecrans/chat-bot-reponse.png)
-</details>
-
-<details>
-<summary>API, tests et services</summary>
-
-![Swagger bénéficiaires](captures-d'ecrans/swagger-ui-beneficiary-service.png)
-
-![Swagger virements](captures-d'ecrans/swagger-ui-transfers-service.png)
-
-![Création bénéficiaire](captures-d'ecrans/test-beneficiary-create.png)
-
-![Consultation bénéficiaires](captures-d'ecrans/test-beneficiary-getAll.png)
-
-![Test virements](captures-d'ecrans/test-transfers.png)
-
-![Eureka](captures-d'ecrans/eureka.png)
-</details>
-
-<details>
-<summary>Axon Server et PostgreSQL</summary>
-
-![Vue Axon Server](captures-d'ecrans/axon-overview.png)
-
-![Recherche Event Store](captures-d'ecrans/event-store-search.png)
-
-![Base des bénéficiaires dans pgAdmin](captures-d'ecrans/pg-admin-beneficiaries-db.png)
-
-![Base des virements dans pgAdmin](captures-d'ecrans/pg-admin-transfers-db.png)
-</details>
+Ce POC réunit la séparation Command/Query, la persistance des événements, les projections PostgreSQL, la découverte et le routage des services, un assistant MCP en lecture seule, ainsi qu’une interface web. La validation du RIB et du solde reste simulée. Les évolutions possibles sont le branchement à des services bancaires réels, l’authentification des utilisateurs et l’ajout de tests d’intégration exécutés avec l’infrastructure.
